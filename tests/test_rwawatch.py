@@ -4,6 +4,7 @@
 self-improve non-regression, and the evidence path. Stdlib unittest, NO network: a fake RPC answers.
 Every write goes to a temporary directory: the module paths are redirected before any cycle runs."""
 import copy
+import errno
 import json
 import os
 import shutil
@@ -20,6 +21,23 @@ import rwawatch_orchestrator as orch        # noqa: E402
 PROD_PATHS = (orch.MEMORY, orch.LATEST, orch.EVIDENCE_DIR, orch.KEY_PATH)   # captured at import, asserted untouched
 VECTORS = os.path.join(HERE, "vectors")
 _SOL_ACCOUNT = getattr(core, "_sol_account", None)
+
+
+def owner_only_problems(path):
+    """[] when `path` is readable by its owner only, else what is not. POSIX: mode 0o600. Windows (the equivalent):
+    no inherited entry, full control for the current user or OWNER RIGHTS, nobody else but SYSTEM and Administrators."""
+    if os.name != "nt":
+        mode = os.stat(path).st_mode & 0o777
+        return [] if mode == 0o600 else [oct(mode)]
+    import subprocess
+    out = subprocess.run(["icacls", path], capture_output=True, text=True, check=True).stdout
+    aces = [ln.replace(path, "").strip() for ln in out.splitlines() if ":(" in ln]
+    me = os.environ["USERNAME"].lower()
+    allowed = ("nt authority\\system:", "builtin\\administrators:", "owner rights:")
+    bad = [a for a in aces if "(I)" in a or not (me in a.lower().split(":")[0] or a.lower().startswith(allowed))]
+    if not any((me in a.lower() or a.lower().startswith("owner rights:")) and "(F)" in a for a in aces):
+        bad.append("no full control for " + me + " nor for OWNER RIGHTS")
+    return bad
 
 
 def setUpModule():
@@ -659,11 +677,11 @@ class TestCycleSandboxed(unittest.TestCase):
                 have = False
             self.assertEqual(ev["written"], have, ev)
             if have:
-                self.assertEqual(oct(os.stat(os.path.join(d, "key", "seed")).st_mode & 0o777), "0o600")
+                self.assertEqual(owner_only_problems(os.path.join(d, "key", "seed")), [])
                 from omega_evidence.pqbackends import mldsa
                 if mldsa.available():                                            # hybrid pack: ML-DSA-65 co-signature
                     self.assertTrue(ev.get("pq_public_key_b64"), ev)
-                    self.assertEqual(oct(os.stat(orch_pq).st_mode & 0o777), "0o600")
+                    self.assertEqual(owner_only_problems(orch_pq), [])
         self.assertEqual((orch.MEMORY, orch.LATEST, orch.EVIDENCE_DIR, orch.KEY_PATH), PROD_PATHS)
         self.assertEqual([_fingerprint(p) for p in (orch.MEMORY, orch.LATEST, orch.KEY_PATH, orch.PQ_KEY_PATH)], before,
                          "a test must leave the production memory, latest record and signing seed untouched")
@@ -1705,6 +1723,55 @@ class TestSearchTriState(unittest.TestCase):
         gone = copy.deepcopy(s)
         gone["signal"]["chains"][1]["discovery"]["search_control"] = {"BUIDL": False}
         self.assertIn("no longer finds the registered token of: ['avalanche/BUIDL']", agents._agent_imitations(gone, prev)[1])
+
+
+class TestKeyFileEverySystem(unittest.TestCase):
+    """28/11/2026: on Windows os.chmod(0o600) only sets the read-only flag, so the seed and the ML-DSA key kept the ACL
+    inherited from their folder. new_key_file makes them owner-only on every system (POSIX mode, Windows ACL)."""
+
+    def _make(self, p):
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write("00" * 32)
+
+    def test_positive_control_a_plain_file_is_not_owner_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "plain")
+            with open(p, "w") as f:
+                f.write("x")
+            if os.name != "nt":
+                os.chmod(p, 0o644)
+            self.assertNotEqual(owner_only_problems(p), [])
+
+    def test_key_file_is_owner_only_and_alone(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "sub", "seed")
+            orch.new_key_file(p, self._make)
+            self.assertEqual(owner_only_problems(p), [])
+            with open(p) as f:
+                self.assertEqual(f.read(), "00" * 32)
+            self.assertEqual(os.listdir(os.path.dirname(p)), ["seed"])     # the private folder is gone
+            with self.assertRaises(FileExistsError):                       # never overwrites a key
+                orch.new_key_file(p, self._make)
+            self.assertEqual(os.listdir(os.path.dirname(p)), ["seed"])
+
+    def test_a_failing_writer_leaves_nothing(self):
+        def boom(p):
+            self._make(p)
+            raise OSError(errno.EIO, "disk")
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "seed")
+            with self.assertRaises(OSError):
+                orch.new_key_file(p, boom)
+            # Windows: the file was in the private folder, removed with it; POSIX writes at the name, as before
+            self.assertEqual(os.listdir(d), [] if os.name == "nt" else ["seed"])
+
+    def test_memory_is_written_with_lf_on_every_system(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "m.jsonl")
+            orch.save_memory([{"a": 1}, {"b": "\u00e8"}], p)
+            with open(p, "rb") as f:
+                self.assertEqual(f.read(), b'{"a": 1}\n{"b": "\xc3\xa8"}\n')
 
 
 if __name__ == "__main__":

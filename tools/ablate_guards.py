@@ -84,20 +84,26 @@ M = [  # (name, file, old, new)
  ("orchestrator: ETF baseline", "rwawatch_orchestrator.py", 'if any("etf_signal" in s for s in snaps):', "if False:"),
 ]
 bad = 0
+M = [("(none: the suite must be green unmutated, or every RED below means nothing)", None, None, None)] + M
 for name, f, old, new in M:
     d = os.path.join(S, "p"); shutil.rmtree(d, ignore_errors=True)
     shutil.copytree(SRC, d, ignore=shutil.ignore_patterns(".git", "evidence", "*.jsonl", "rwawatch_latest*.json", "__pycache__"))
-    p = os.path.join(d, f)
-    with open(p) as fh:
-        src = fh.read()
-    if src.count(old) != 1:
-        print(f"?? {name}: pattern found {src.count(old)} times"); bad += 1; continue
-    with open(p, "w") as fh:
-        fh.write(src.replace(old, new))
-    r = subprocess.run([sys.executable, "tests/test_rwawatch.py"], cwd=d, capture_output=True, text=True, timeout=300,
-                       env=dict(os.environ, HOME=os.path.join(S, "home")))
+    if f is not None:
+        p = os.path.join(d, f)
+        with open(p, encoding="utf-8") as fh:   # the sources are UTF-8 on every system (Windows: not cp1252); CRLF read as LF
+            src = fh.read()
+        if src.count(old) != 1:
+            print(f"?? {name}: pattern found {src.count(old)} times"); bad += 1; continue
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write(src.replace(old, new))
+    r = subprocess.run([sys.executable, "tests/test_rwawatch.py"], cwd=d, capture_output=True, text=True, timeout=300, encoding="utf-8", errors="replace",
+                       env=dict(os.environ, HOME=os.path.join(S, "home"), USERPROFILE=os.path.join(S, "home"), PYTHONIOENCODING="utf-8"))   # Windows: ~ is USERPROFILE
     red = [l.split("(")[0].replace("FAIL: ", "").replace("ERROR: ", "") for l in r.stderr.splitlines() if l.startswith(("FAIL:", "ERROR:"))]
     ok = r.returncode != 0
+    if f is None:
+        if ok:
+            print("BASELINE RED: the unmutated suite fails here:", ", ".join(red[:5]) or r.stderr[-500:]); sys.exit(2)
+        print("baseline: the unmutated suite is green"); continue
     bad += not ok
     print(("RED  " if ok else "GREEN!") + f" {name}: {', '.join(red[:3]) or '-'}")
-print("mutations surviving:", bad, "of", len(M))
+print("mutations surviving:", bad, "of", len(M) - 1)

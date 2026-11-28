@@ -13,10 +13,13 @@ Scope: the threshold is a DETECTION threshold on observed moves; nothing here fo
 
 Run:  python3 rwawatch_orchestrator.py
 """
+import errno
 import json
 import os
 import statistics
+import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -54,7 +57,7 @@ def save_memory(records, path):
     Two cycles running at once each replace the whole file: the later one wins, one cycle may be lost, none is mixed."""
     tmp = f"{path}.{os.getpid()}.tmp"                # one per process: two cycles at once never share a temporary
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:   # LF on every system: the same bytes on Windows
             for r in records:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
             f.flush()
@@ -119,6 +122,92 @@ def improve_threshold(memory):
     return incumbent, f"hold {incumbent} (no strict improvement)"
 
 
+def new_key_file(path, make):
+    """Create a key file readable by its owner only; `make(p)` writes it at `p` with O_EXCL. POSIX: mode 0o600.
+    Windows, where a mode is not an access rule, the equivalent: the file is made inside a folder that is owner-only
+    from its creation (so it inherits that ACL as it is created), moved to its name (one volume: the ACL moves with it;
+    os.rename refuses an existing target, as O_EXCL does) and given the ACL explicitly. Before, on Windows the seed and
+    the ML-DSA key kept the ACL inherited from their folder (os.chmod only sets the read-only flag there). The pattern
+    and its two helpers are those of omega-evidence 0.14.1 (omega_evidence/pqbackends/mldsa.py, same author)."""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    if os.name != "nt":
+        make(path)
+        os.chmod(path, 0o600)
+        return
+    target = os.path.abspath(path)
+    if os.path.lexists(target):
+        raise FileExistsError(errno.EEXIST, "the key file already exists")
+    folder = _private_folder_windows(os.path.dirname(target))
+    tmp = os.path.join(folder, "key")
+    try:
+        make(tmp)
+        os.rename(tmp, target)
+        try:
+            _owner_only_acl(target)
+        except Exception:
+            os.remove(target)
+            raise
+    finally:
+        try:
+            if os.path.lexists(tmp):
+                os.remove(tmp)
+        finally:
+            os.rmdir(folder)
+
+
+# the security descriptor CPython 3.13 gives os.mkdir(path, 0o700) on Windows (Modules/posixmodule.c): protected DACL,
+# full control to SYSTEM, Administrators and OWNER RIGHTS, inherited by files and folders made inside
+_SDDL_0700 = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)"
+
+
+def _private_folder_windows(parent):
+    """A new folder in `parent`, owner-only from its creation. Python 3.13+: mkdtemp (its 0o700 is that ACL). Before
+    3.13 mkdtemp's folder takes the inherited ACL until changed, so it is made by CreateDirectoryW with the descriptor
+    above: there is no moment in which another account has rights on it."""
+    if sys.version_info >= (3, 13):
+        return tempfile.mkdtemp(prefix=".rwawatch-key-", dir=parent)
+    import ctypes
+    import secrets
+    from ctypes import wintypes
+
+    class _SecurityAttributes(ctypes.Structure):
+        _fields_ = [("nLength", wintypes.DWORD), ("lpSecurityDescriptor", ctypes.c_void_p),
+                    ("bInheritHandle", wintypes.BOOL)]
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    adv = ctypes.WinDLL("advapi32", use_last_error=True)
+    adv.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+    adv.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
+    k32.CreateDirectoryW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(_SecurityAttributes)]
+    k32.CreateDirectoryW.restype = wintypes.BOOL
+    k32.LocalFree.argtypes = [ctypes.c_void_p]
+    sd = ctypes.c_void_p()
+    if not adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(_SDDL_0700, 1, ctypes.byref(sd), None):   # SDDL_REVISION_1
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        sa = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), sd, False)
+        for _ in range(100):
+            folder = os.path.join(parent, ".rwawatch-key-" + secrets.token_hex(8))
+            if k32.CreateDirectoryW(folder, ctypes.byref(sa)):
+                return folder
+            err = ctypes.get_last_error()
+            if err != 183:   # ERROR_ALREADY_EXISTS: another name
+                raise ctypes.WinError(err)
+        raise FileExistsError(errno.EEXIST, "no free name for the private folder of the key")
+    finally:
+        k32.LocalFree(sd)
+
+
+def _owner_only_acl(path):
+    """Windows equivalent of mode 0o600: inheritance removed, full control to the file's owner (OWNER RIGHTS, S-1-3-4),
+    SYSTEM and Administrators only (CPython 3.13's set for 0o700). The owner comes from the creating process's token,
+    never from USERNAME, which the environment can change. icacls ships with every Windows since Vista. A failure raises."""
+    r = subprocess.run(["icacls", path, "/inheritance:r", "/grant:r", "*S-1-3-4:F", "*S-1-5-18:F", "*S-1-5-32-544:F"],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise OSError(errno.EACCES, "icacls could not make the key file owner-only")
+
+
 def write_evidence(record):
     """Optional: a signed, anchored omega-evidence pack of this cycle. Absent package or key → said, never faked."""
     try:
@@ -126,10 +215,11 @@ def write_evidence(record):
     except ImportError:
         return {"written": False, "why": "omega-evidence not installed (pip install '.[evidence]', from its GitHub tag): no signed pack"}
     if not os.path.exists(KEY_PATH):
-        os.makedirs(os.path.dirname(KEY_PATH), exist_ok=True)
-        fd = os.open(KEY_PATH, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(os.urandom(32).hex())
+        def _seed(p):
+            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(os.urandom(32).hex())
+        new_key_file(KEY_PATH, _seed)
     with open(KEY_PATH) as fk:
         seed = bytes.fromhex(fk.read().strip())
     identity = signing.Identity("omega-rwawatch", seed)
@@ -162,9 +252,7 @@ def write_evidence(record):
         from omega_evidence.pqbackends import mldsa
         if mldsa.available():
             if not os.path.exists(PQ_KEY_PATH):
-                os.makedirs(os.path.dirname(PQ_KEY_PATH), exist_ok=True)
-                mldsa.MlDsaFileSigner.keygen(PQ_KEY_PATH)
-                os.chmod(PQ_KEY_PATH, 0o600)
+                new_key_file(PQ_KEY_PATH, mldsa.MlDsaFileSigner.keygen)
             signer = mldsa.MlDsaFileSigner(PQ_KEY_PATH)
             P.pq_cosign(path, signer)
             pq_pub, pq_note = signer.public_key_b64, "Ed25519 + ML-DSA-65 co-signature"
@@ -231,7 +319,7 @@ def run_cycle(snapshot_fn=None, evidence=True):
             out["evidence"] = write_evidence(rec)
         except Exception as ex:                   # the cycle is already chained: a pack failure is reported, not fatal
             out["evidence"] = {"written": False, "why": core._why(ex)}
-    with open(LATEST, "w", encoding="utf-8") as f:
+    with open(LATEST, "w", encoding="utf-8", newline="\n") as f:
         json.dump(out, f, ensure_ascii=False, indent=2)
     print(f"[{rec['timestamp_utc']}] posture={verdict['posture']} total={snap['signal']['metric']} "
           f"assessed={snap['signal']['chains_assessed']} threshold={threshold} chain={msg} ({len(memory)} records) "

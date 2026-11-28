@@ -1,12 +1,31 @@
 name: ci
-on: [push, pull_request]
+on:
+  push:
+    branches: ["**"]   # every branch, not only main
+  pull_request:
+
+concurrency:
+  # a new push to a ci-prova-* branch cancels the run still going on it; other branches keep every run
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/ci-prova-') }}
+
+permissions:
+  contents: read
+
 jobs:
   core:
-    # the watcher is standard library only: this job runs it with NO third-party package present
-    runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}   # 3.9 has no build for ubuntu-26.04 (ubuntu-latest from 2026-10-19)
+    # the watcher is standard library only: this job runs it with NO third-party package present, on the three systems
+    # and every Python from the declared minimum (3.9) to the newest. 3.9: ubuntu-24.04 (no 3.9 build for ubuntu-26.04 =
+    # ubuntu-latest); on macos-latest (arm64) and windows-latest setup-python offers 3.9.13.
+    runs-on: ${{ matrix.os == 'ubuntu' && (matrix.python-version == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest') || matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ["3.9", "3.11", "3.13"]
+        os: [ubuntu, macos-latest, windows-latest]
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -14,52 +33,69 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: The modules must import with no third-party package installed
         run: |
+          python -c "import sys, platform; print(sys.version, platform.platform())"
           python -c "import omega_evidence" 2>/dev/null && { echo "omega_evidence must not be installed here"; exit 1; } || true
           python -c "import cryptography" 2>/dev/null && { echo "cryptography must not be installed here"; exit 1; } || true
           python -I -c "import sys; sys.path.insert(0, '.'); import rwawatch, rwawatch_agents, rwawatch_orchestrator; print('stdlib only, imports ok')"
       - name: Offline suite (no network, no wall clock; every write under a temp dir — the checkout must stay byte-identical, ignored files included)
         run: |
           before=$(git status --porcelain --ignored)
-          python -B tests/test_rwawatch.py 2>&1 | tee /tmp/tests.log
+          python -B tests/test_rwawatch.py 2>&1 | tee "$RUNNER_TEMP/tests.log"
           test "${PIPESTATUS[0]}" -eq 0
-          grep -qE "^Ran [0-9]+ tests" /tmp/tests.log && grep -q "^OK" /tmp/tests.log
+          grep -qE "^Ran [0-9]+ tests" "$RUNNER_TEMP/tests.log" && grep -q "^OK" "$RUNNER_TEMP/tests.log"
           [ "$(git status --porcelain --ignored)" = "$before" ] || { echo "a test wrote into the checkout:"; git status --porcelain --ignored; exit 1; }
           test ! -e ~/.config/omega-rwawatch || { echo "a test wrote outside its temp dir (production key path)"; exit 1; }
       - name: A secret given to the watcher does not come out (endpoint keys, key files; fake network, positive control)
         run: |
           before=$(git status --porcelain --ignored)
-          python -B tests/test_secrets.py 2>&1 | tee /tmp/secrets.log
+          python -B tests/test_secrets.py 2>&1 | tee "$RUNNER_TEMP/secrets.log"
           test "${PIPESTATUS[0]}" -eq 0
-          grep -qE "^Ran [0-9]+ tests" /tmp/secrets.log && grep -q "^OK" /tmp/secrets.log
+          grep -qE "^Ran [0-9]+ tests" "$RUNNER_TEMP/secrets.log" && grep -q "^OK" "$RUNNER_TEMP/secrets.log"
           [ "$(git status --porcelain --ignored)" = "$before" ] || { echo "a test wrote into the checkout:"; git status --porcelain --ignored; exit 1; }
           test ! -e ~/.config/omega-rwawatch || { echo "a test wrote outside its temp dir (production key path)"; exit 1; }
 
   ablation:
     # tools/ablate_guards.py mutates one guard at a time and re-runs the suite: every mutation MUST turn the suite red.
-    # A mutation the suite does not catch is a guard nobody has tested — that is a failure here, not a warning.
-    runs-on: ubuntu-latest
+    # A mutation the suite does not catch is a guard nobody has tested — that is a failure here, not a warning. The
+    # unmutated suite runs first and must be green there. On the three systems: a guard caught on one only is not caught.
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.14"
       - name: Every scripted mutation of a guard must make the suite fail
         run: |
-          mkdir -p /tmp/abl/home
-          python -B tools/ablate_guards.py /tmp/abl 2>&1 | tee /tmp/ablation.log
+          mkdir -p "$RUNNER_TEMP/abl/home"
+          python -B tools/ablate_guards.py "$RUNNER_TEMP/abl" 2>&1 | tee "$RUNNER_TEMP/ablation.log"
           test "${PIPESTATUS[0]}" -eq 0
-          grep -q "^mutations surviving: 0 of " /tmp/ablation.log
-          grep -q "^GREEN!" /tmp/ablation.log && { echo "a mutation survived"; exit 1; } || true
-          grep -q "^??" /tmp/ablation.log && { echo "a mutation pattern no longer matches the source"; exit 1; } || true
+          grep -q "^baseline: the unmutated suite is green" "$RUNNER_TEMP/ablation.log"
+          grep -q "^mutations surviving: 0 of " "$RUNNER_TEMP/ablation.log"
+          grep -q "^GREEN!" "$RUNNER_TEMP/ablation.log" && { echo "a mutation survived"; exit 1; } || true
+          grep -q "^??" "$RUNNER_TEMP/ablation.log" && { echo "a mutation pattern no longer matches the source"; exit 1; } || true
 
   evidence:
     # the OPTIONAL signed evidence pack: omega-evidence (GitHub, pinned by commit in pyproject — not on PyPI) + cryptography
     # for the ML-DSA-65 co-signature. The same suite then exercises the signing path with keys the tests create under
     # their temp dir (mode 0600): no production key and no repository secret is used or needed in CI.
-    runs-on: ubuntu-latest
+    # On the three systems, every Python from 3.9 to the newest (Windows: the keys are made owner-only by ACL, the
+    # equivalent of mode 0600, and the test reads the ACL back with icacls).
+    runs-on: ${{ matrix.os == 'ubuntu' && (matrix.python-version == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest') || matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ["3.11", "3.13"]
+        os: [ubuntu, macos-latest, windows-latest]
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -73,21 +109,22 @@ jobs:
       - name: Offline suite with the signing path live (checkout byte-identical after the pip build artifacts; no key written outside the temp dir)
         run: |
           before=$(git status --porcelain --ignored)     # pip's in-tree build leaves build/ and *.egg-info (ignored): recorded, not blamed on the tests
-          python -B tests/test_rwawatch.py 2>&1 | tee /tmp/tests.log
+          python -B tests/test_rwawatch.py 2>&1 | tee "$RUNNER_TEMP/tests.log"
           test "${PIPESTATUS[0]}" -eq 0
-          grep -q "^OK" /tmp/tests.log
+          grep -q "^OK" "$RUNNER_TEMP/tests.log"
           [ "$(git status --porcelain --ignored)" = "$before" ] || { echo "a test wrote into the checkout:"; git status --porcelain --ignored; exit 1; }
           test ! -e ~/.config/omega-rwawatch || { echo "a test wrote outside its temp dir (production key path)"; exit 1; }
       - name: A secret given to the watcher does not come out (endpoint keys, key files; fake network, positive control)
         run: |
           before=$(git status --porcelain --ignored)
-          python -B tests/test_secrets.py 2>&1 | tee /tmp/secrets.log
+          python -B tests/test_secrets.py 2>&1 | tee "$RUNNER_TEMP/secrets.log"
           test "${PIPESTATUS[0]}" -eq 0
-          grep -qE "^Ran [0-9]+ tests" /tmp/secrets.log && grep -q "^OK" /tmp/secrets.log
+          grep -qE "^Ran [0-9]+ tests" "$RUNNER_TEMP/secrets.log" && grep -q "^OK" "$RUNNER_TEMP/secrets.log"
           [ "$(git status --porcelain --ignored)" = "$before" ] || { echo "a test wrote into the checkout:"; git status --porcelain --ignored; exit 1; }
           test ! -e ~/.config/omega-rwawatch || { echo "a test wrote outside its temp dir (production key path)"; exit 1; }
 
   secrets:
+    # Linux only, by nature: it scans the git history (the same bytes on every system), not code that runs on them
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -100,12 +137,20 @@ jobs:
   evidence-newest:
     # The `evidence` extra is pinned to the commit of omega-evidence v0.9.1 (reproducible). This job installs the NEWEST
     # omega-evidence from the index instead: a release that breaks the signed pack turns this repository red first.
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os == 'ubuntu' && (matrix.python-version == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest') || matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu, macos-latest, windows-latest]
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python-version }}
       - name: "This package + the newest omega-evidence from the index + cryptography >= 48 (ML-DSA-65)"
         run: |
           pip install . "cryptography>=48"
@@ -113,9 +158,9 @@ jobs:
           python -c "import importlib.metadata as m; from omega_evidence.pqbackends import mldsa; print('omega-evidence', m.version('omega-evidence')); assert mldsa.available()"
       - name: "Offline suite with the signing path live, against the newest omega-evidence"
         run: |
-          python -B tests/test_rwawatch.py 2>&1 | tee /tmp/tests.log
+          python -B tests/test_rwawatch.py 2>&1 | tee "$RUNNER_TEMP/tests.log"
           test "${PIPESTATUS[0]}" -eq 0
-          grep -q "^OK" /tmp/tests.log
-          python -B tests/test_secrets.py 2>&1 | tee /tmp/secrets.log
+          grep -q "^OK" "$RUNNER_TEMP/tests.log"
+          python -B tests/test_secrets.py 2>&1 | tee "$RUNNER_TEMP/secrets.log"
           test "${PIPESTATUS[0]}" -eq 0
-          grep -q "^OK" /tmp/secrets.log
+          grep -q "^OK" "$RUNNER_TEMP/secrets.log"
