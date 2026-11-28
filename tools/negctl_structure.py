@@ -56,7 +56,7 @@ def main():
                 b = before.read_structure(chain, addr, block)
                 a = after.read_structure(chain, addr, block)
             except Exception as ex:
-                print(f"{chain}/{token} {addr}: read failed ({type(ex).__name__}: {str(ex)[:80]}) - NOT COMPARED")
+                print(f"{chain}/{token} {addr}: read failed ({after._why(ex)}) - NOT COMPARED")
                 skipped += 1
                 continue
             ok = all(a.get(f) == b.get(f) for f in FIELDS) and "beacon" not in a

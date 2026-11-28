@@ -230,7 +230,7 @@ def run_cycle(snapshot_fn=None, evidence=True):
         try:
             out["evidence"] = write_evidence(rec)
         except Exception as ex:                   # the cycle is already chained: a pack failure is reported, not fatal
-            out["evidence"] = {"written": False, "why": f"{type(ex).__name__}: {str(ex)[:160]}"}
+            out["evidence"] = {"written": False, "why": core._why(ex)}
     with open(LATEST, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=2)
     print(f"[{rec['timestamp_utc']}] posture={verdict['posture']} total={snap['signal']['metric']} "

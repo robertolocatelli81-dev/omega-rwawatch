@@ -37,15 +37,17 @@ def rpc(method, params):
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
     for k in range(5):
         try:
-            req = urllib.request.Request(RPC, data=body, headers={"Content-Type": "application/json", "User-Agent": core.USER_AGENT})
+            req = urllib.request.Request(core._endpoint(RPC), data=body, headers={"Content-Type": "application/json", "User-Agent": core.USER_AGENT})
             with urllib.request.urlopen(req, context=core._CTX, timeout=60) as r:
                 out = json.loads(r.read())
             if "error" in out:
-                raise RuntimeError(out["error"])
+                raise core._rpc_error(method, out["error"])      # its text is the node's: written by its code only
             return out["result"]
-        except Exception:
+        except ValueError:                                 # the endpoint refused before the network: no retry
+            raise
+        except Exception as ex:
             if k == 4:
-                raise
+                raise SystemExit("%s failed: %s" % (method, core._why(ex))) from None
             time.sleep(3 * (k + 1))
 
 

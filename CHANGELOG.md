@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased — a secret given to the watcher does not come out of it
+
+- **Endpoints.** An endpoint URL carries the provider's key in its path, query or user info. On 0.3.0 the `rpc` of
+  every assessed chain was the URL as given, and the `reason` of a chain not assessed was `str()` of the exception or
+  the node's error text, both of which can repeat the URL; the cycle wrote both into the memory and the latest record
+  (measured with `tests/test_secrets.py` on 0.3.0 = `7a69055`, fake network: the key came out of 5 of 5 readings, of
+  90 of 120 snapshots — 20 URL forms × 6 network behaviours; 7 of the 20 forms with the library's own errors alone —
+  and of 6 of 6 cycles; 13 URL forms with user info or out of grammar reached `urlopen` through each of the 3 request
+  functions, 39 of 39). Now `rpc` is `where(url)` = `scheme://host[:port]`
+  (a host label longer than 32 characters written by its length); a URL with user info, a space, a control or
+  non-ASCII character, or not `http(s)://host[:port]`, is refused before the network; every reason written from an
+  exception is `_why(ex)`: its type and the errno name, HTTP status, or JSON-RPC method and code — never its text.
+- **CR-17**: the reason of a holder not evaluated after a node error is that same form (it carried the node's text).
+- **Evidence pack**: the `why` of a pack not written is the exception's type (it was `str()` of it, cut at 160).
+- `tools/record_vectors.py` records `nodes` as `where(url)` and a node error other than a revert by type and code;
+  `tools/reconstruct_squads.py` and `tools/negctl_structure.py` go through the same endpoint check and error form.
+- `tests/test_secrets.py` (in the CI, stdlib and evidence jobs): the census of every place a secret enters, fixed by
+  test; positive control of the search.
+
 ## 0.3.0 — 2026-11-13 — the control record: who can act on each token, under which guard, and every change of it
 
 - **Control record** (`spec/control-record.md`, `rwawatch-control/1`, written before the code). Every token of an

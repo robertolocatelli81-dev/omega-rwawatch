@@ -77,7 +77,8 @@ What each chain reads (version 1):
   `reason` `a key or a program-derived address: who signs for it is not read`.
 - **[CR-16]** Aptos and Stellar holders: `account` (the Stellar signers are already fingerprinted in the `owner` power).
 - **[CR-17]** EVM: a holder whose call failed with a JSON-RPC error other than a revert is `not_evaluated` with the
-  reason, and the chain stays assessed only if its other gates passed. A transport error (network, TLS, timeout) while
+  reason (unreleased, after 0.3.0: the error's type, and its method and JSON-RPC code where the node gives them, never
+  the node's text, which may repeat the endpoint URL and the key in it), and the chain stays assessed only if its other gates passed. A transport error (network, TLS, timeout) while
   reading an EVM holder, and any failure while reading a Solana holder, makes the whole chain NOT ASSESSED, as any other
   failed read of that chain does.
 

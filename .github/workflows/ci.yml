@@ -25,6 +25,14 @@ jobs:
           grep -qE "^Ran [0-9]+ tests" /tmp/tests.log && grep -q "^OK" /tmp/tests.log
           [ "$(git status --porcelain --ignored)" = "$before" ] || { echo "a test wrote into the checkout:"; git status --porcelain --ignored; exit 1; }
           test ! -e ~/.config/omega-rwawatch || { echo "a test wrote outside its temp dir (production key path)"; exit 1; }
+      - name: A secret given to the watcher does not come out (endpoint keys, key files; fake network, positive control)
+        run: |
+          before=$(git status --porcelain --ignored)
+          python -B tests/test_secrets.py 2>&1 | tee /tmp/secrets.log
+          test "${PIPESTATUS[0]}" -eq 0
+          grep -qE "^Ran [0-9]+ tests" /tmp/secrets.log && grep -q "^OK" /tmp/secrets.log
+          [ "$(git status --porcelain --ignored)" = "$before" ] || { echo "a test wrote into the checkout:"; git status --porcelain --ignored; exit 1; }
+          test ! -e ~/.config/omega-rwawatch || { echo "a test wrote outside its temp dir (production key path)"; exit 1; }
 
   ablation:
     # tools/ablate_guards.py mutates one guard at a time and re-runs the suite: every mutation MUST turn the suite red.
@@ -70,6 +78,14 @@ jobs:
           grep -q "^OK" /tmp/tests.log
           [ "$(git status --porcelain --ignored)" = "$before" ] || { echo "a test wrote into the checkout:"; git status --porcelain --ignored; exit 1; }
           test ! -e ~/.config/omega-rwawatch || { echo "a test wrote outside its temp dir (production key path)"; exit 1; }
+      - name: A secret given to the watcher does not come out (endpoint keys, key files; fake network, positive control)
+        run: |
+          before=$(git status --porcelain --ignored)
+          python -B tests/test_secrets.py 2>&1 | tee /tmp/secrets.log
+          test "${PIPESTATUS[0]}" -eq 0
+          grep -qE "^Ran [0-9]+ tests" /tmp/secrets.log && grep -q "^OK" /tmp/secrets.log
+          [ "$(git status --porcelain --ignored)" = "$before" ] || { echo "a test wrote into the checkout:"; git status --porcelain --ignored; exit 1; }
+          test ! -e ~/.config/omega-rwawatch || { echo "a test wrote outside its temp dir (production key path)"; exit 1; }
 
   secrets:
     runs-on: ubuntu-latest
@@ -100,3 +116,6 @@ jobs:
           python -B tests/test_rwawatch.py 2>&1 | tee /tmp/tests.log
           test "${PIPESTATUS[0]}" -eq 0
           grep -q "^OK" /tmp/tests.log
+          python -B tests/test_secrets.py 2>&1 | tee /tmp/secrets.log
+          test "${PIPESTATUS[0]}" -eq 0
+          grep -q "^OK" /tmp/secrets.log

@@ -27,7 +27,9 @@ Stdlib only; the hash-chain is VENDORED (never imports from ~/omega/).
 Run:  python3 rwawatch.py            # one snapshot, printed, not saved
 """
 import base64
+import errno
 import hashlib
+import ipaddress
 import json
 import ssl
 import time
@@ -311,7 +313,7 @@ def _post_json(url, method, params, timeout=25):
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
     for attempt in range(NETWORK_RETRIES + 1):
         try:
-            req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", "User-Agent": USER_AGENT})
+            req = urllib.request.Request(_endpoint(url), data=body, headers={"Content-Type": "application/json", "User-Agent": USER_AGENT})
             with urllib.request.urlopen(req, context=_CTX, timeout=timeout) as r:
                 out = json.loads(r.read())
             break
@@ -320,7 +322,7 @@ def _post_json(url, method, params, timeout=25):
                 raise
             time.sleep(2)
     if "error" in out:
-        raise RpcError(f"{method}: {out['error'].get('message', out['error'])}")
+        raise _rpc_error(method, out["error"])
     return out.get("result")
 
 
@@ -395,10 +397,10 @@ def read_solana(entries, now=None):
             if tokens[-1]["symbol"] is None or tokens[-1]["total_supply"] is None:
                 return {"chain": "solana", "assessed": False, "node": node, "control": ctl,
                         "reason": f"{e['token']} at {e['address']}: symbol or supply not readable"}
-        return {"chain": "solana", "assessed": True, "block": slot, "rpc": SOLANA_RPC, "node": node, "control": ctl,
+        return {"chain": "solana", "assessed": True, "block": slot, "rpc": where(SOLANA_RPC), "node": node, "control": ctl,
                 "tokens": tokens, "discovery": {"status": "not searched (no search source for Solana)", "unregistered": []}}
     except Exception as ex:
-        return {"chain": "solana", "assessed": False, "reason": f"{type(ex).__name__}: {str(ex)[:160]}"}
+        return {"chain": "solana", "assessed": False, "reason": _why(ex)}
 
 
 def _apt_resources(address, version):
@@ -456,10 +458,10 @@ def read_aptos(entries, now=None):
             if tokens[-1]["symbol"] is None or tokens[-1]["total_supply"] is None:
                 return {"chain": "aptos", "assessed": False, "node": node, "control": ctl,
                         "reason": f"{e['token']} at {e['address']}: symbol or supply not readable"}
-        return {"chain": "aptos", "assessed": True, "block": int(version), "rpc": APTOS_API, "node": node, "control": ctl,
+        return {"chain": "aptos", "assessed": True, "block": int(version), "rpc": where(APTOS_API), "node": node, "control": ctl,
                 "tokens": tokens, "discovery": {"status": "not searched (no search source for Aptos)", "unregistered": []}}
     except Exception as ex:
-        return {"chain": "aptos", "assessed": False, "reason": f"{type(ex).__name__}: {str(ex)[:160]}"}
+        return {"chain": "aptos", "assessed": False, "reason": _why(ex)}
 
 
 def _stellar_asset(code, issuer):
@@ -535,11 +537,11 @@ def read_stellar(entries, now=None):
                 return {"chain": "stellar", "assessed": False, "node": node, "control": ctl,
                         "reason": f"{e['token']} issued by {e['address']}: asset not readable"}
         node["block_after"] = _get_json(STELLAR_HORIZON + "/")["history_latest_ledger"]
-        return {"chain": "stellar", "assessed": True, "block": node["block"], "rpc": STELLAR_HORIZON, "node": node,
+        return {"chain": "stellar", "assessed": True, "block": node["block"], "rpc": where(STELLAR_HORIZON), "node": node,
                 "control": ctl, "tokens": tokens,
                 "discovery": {"status": "not searched (no search source for Stellar)", "unregistered": []}}
     except Exception as ex:
-        return {"chain": "stellar", "assessed": False, "reason": f"{type(ex).__name__}: {str(ex)[:160]}"}
+        return {"chain": "stellar", "assessed": False, "reason": _why(ex)}
 
 
 # 4-byte selectors of the EIP-712 family entry points
@@ -589,9 +591,76 @@ def verify_chain(records):
     return True, "PASS"
 
 
+# ───────────────────────── endpoints and errors: what is written of them ──
+# A provider's key travels in the endpoint URL (https://HOST/v2/KEY, ?apikey=KEY, https://USER:KEY@HOST): an endpoint
+# is written as scheme://host[:port] only, a URL with user info is refused before the network, and an error is written
+# by its type, errno name, HTTP status or JSON-RPC code, never by its text (a library or a node may repeat the URL).
+def where(url):
+    """scheme://host[:port] of an endpoint URL; "?" when it does not parse as one. A host label longer than 32
+    characters is written by its length (a key can be put where a name goes)."""
+    try:
+        u = urllib.parse.urlsplit(url)
+        scheme, host, port = u.scheme.lower(), u.hostname, u.port
+        if scheme not in ("http", "https") or not host:
+            return "?"
+        if "[" in u.netloc:                               # an IPv6 literal: 3.9 accepts any text between the brackets
+            host = "[%s]" % ipaddress.IPv6Address(host.split("%")[0])     # a zone id is free text: not written
+        elif any(not c.isalnum() and c not in "-._" for c in host):
+            return "?"
+        host = ".".join(x if len(x) <= 32 else "<%d characters>" % len(x) for x in host.split("."))
+        return "%s://%s%s" % (scheme, host, ":%d" % port if port else "")
+    except (ValueError, TypeError, AttributeError):
+        return "?"
+
+
+def _endpoint(url):
+    """The URL itself, after the checks that come before the network."""
+    if not isinstance(url, str):
+        raise ValueError("the endpoint is not a URL")
+    try:
+        u = urllib.parse.urlsplit(url)
+        userinfo = "@" in u.netloc
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError("the endpoint is not a URL") from None
+    if userinfo:
+        raise ValueError("an endpoint URL with user info is refused (the watcher sends no credentials)")
+    if any(not " " < c < "\x7f" for c in url):              # urllib would repeat the URL in its error
+        raise ValueError("the endpoint URL holds a space, a control or a non-ASCII character")
+    if where(url) == "?":
+        raise ValueError("the endpoint is not an http(s)://host[:port] URL")
+    return url
+
+
+def _why(ex):
+    """An exception as written into a record: its type and, where there is one, the errno name, the HTTP status, the
+    JSON-RPC code or method; never its text."""
+    out = type(ex).__name__
+    if isinstance(ex, RpcError):
+        if ex.method:
+            out += ": " + ex.method
+        if isinstance(ex.code, int) and not isinstance(ex.code, bool):
+            out += " (JSON-RPC error %d)" % ex.code
+        return out + (" reverted" if "revert" in str(ex).lower() else "")
+    code = getattr(ex, "code", None)
+    if isinstance(code, int) and not isinstance(code, bool):
+        return out + " %d" % code
+    for e in (ex, getattr(ex, "reason", None)):
+        n = getattr(e, "errno", None)
+        if isinstance(n, int) and n in errno.errorcode:
+            return out + " " + errno.errorcode[n]
+    return out
+
+
 # ───────────────────────── JSON-RPC ──
 class RpcError(Exception):
-    pass
+    def __init__(self, message="", method=None, code=None):
+        super().__init__(message)
+        self.method, self.code = method, code
+
+
+def _rpc_error(method, err):
+    return RpcError(f"{method}: {err.get('message', err) if isinstance(err, dict) else err}", method,
+                    err.get("code") if isinstance(err, dict) else None)
 
 
 NETWORK_RETRIES = 1          # one retry on a TRANSPORT error only (25/09: a TLS handshake timeout on one node made a
@@ -601,7 +670,7 @@ NETWORK_RETRIES = 1          # one retry on a TRANSPORT error only (25/09: a TLS
 def rpc(chain, method, params, timeout=25):
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
     for attempt in range(NETWORK_RETRIES + 1):
-        req = urllib.request.Request(RPC[chain], data=body,
+        req = urllib.request.Request(_endpoint(RPC[chain]), data=body,
                                      headers={"Content-Type": "application/json", "User-Agent": USER_AGENT})
         try:
             with urllib.request.urlopen(req, context=_CTX, timeout=timeout) as r:
@@ -612,7 +681,7 @@ def rpc(chain, method, params, timeout=25):
                 raise
             time.sleep(2)
     if "error" in out:
-        raise RpcError(f"{method}: {out['error'].get('message', out['error'])}")
+        raise _rpc_error(method, out["error"])
     return out.get("result")
 
 
@@ -834,14 +903,14 @@ def _holders(powers, read):
             try:
                 out[h] = read(h)
             except RpcError as ex:                                   # [CR-17] a node error on a holder: said
-                out[h] = _holder("not_evaluated", reason=f"RpcError: {str(ex)[:120]}")
+                out[h] = _holder("not_evaluated", reason=_why(ex))
     for h, e in list(out.items()):
         o = e.get("owner")
         if o and o not in out:
             try:
                 out[o] = read(o)
             except RpcError as ex:
-                out[o] = _holder("not_evaluated", reason=f"RpcError: {str(ex)[:120]}")
+                out[o] = _holder("not_evaluated", reason=_why(ex))
     # one level only: an owner's own owner stays recorded as a value in its entry and is never followed
     return dict(sorted(out.items()))
 
@@ -1041,7 +1110,7 @@ def node_identity(chain, now=None):
 
 
 def _http_json(url, timeout=25):
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+    req = urllib.request.Request(_endpoint(url), headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
     with urllib.request.urlopen(req, context=_CTX, timeout=timeout) as r:
         return json.loads(r.read())
 
@@ -1186,7 +1255,7 @@ def read_etf_solana(entries, now=None):
                 "control": solana_control(info, ext, e.get("declared_squads"))})
         except Exception as ex:
             out.append({"token": e["token"], "address": e["address"], "readable": False,
-                        "reason": f"{type(ex).__name__}: {str(ex)[:160]}"})
+                        "reason": _why(ex)})
     return out
 
 
@@ -1207,7 +1276,7 @@ def fetch_etf_signal(now=None):
             chains.append({"chain": chain, "assessed": True, "block": int(block, 16), "control": ctl,
                            "tokens": read_etf_evm(chain, block, entries)})
         except Exception as ex:
-            chains.append({"chain": chain, "assessed": False, "reason": f"{type(ex).__name__}: {str(ex)[:160]}"})
+            chains.append({"chain": chain, "assessed": False, "reason": _why(ex)})
     try:                                                           # Solana: the same gate as the fund layer, first
         gate = solana_node_gate(now)
         if not gate.get("ok"):
@@ -1217,7 +1286,7 @@ def fetch_etf_signal(now=None):
             chains.append({"chain": "solana", "assessed": bool(sol) and all(t.get("readable") for t in sol),
                            "block": gate["slot"], "node": gate["node"], "control": gate["ctl"], "tokens": sol})
     except Exception as ex:
-        chains.append({"chain": "solana", "assessed": False, "reason": f"{type(ex).__name__}: {str(ex)[:160]}"})
+        chains.append({"chain": "solana", "assessed": False, "reason": _why(ex)})
     totals = {}
     for c in chains:
         for t in c.get("tokens", []):
@@ -1363,10 +1432,10 @@ def read_chain(chain, entries, now=None, discovery=True):
                 return {"chain": chain, "assessed": False, "node": node, "control": ctl, "reason": t["unreadable"]}
             tokens.append(t)
         found = discover(chain, block, [e["address"] for e in entries]) if discovery else {"status": "disabled", "unregistered": []}
-        return {"chain": chain, "assessed": True, "block": int(block, 16), "rpc": RPC[chain], "node": node,
+        return {"chain": chain, "assessed": True, "block": int(block, 16), "rpc": where(RPC[chain]), "node": node,
                 "control": ctl, "tokens": tokens, "discovery": found}
     except Exception as ex:                          # network, TLS, JSON: the chain is not assessed, and says why
-        return {"chain": chain, "assessed": False, "reason": f"{type(ex).__name__}: {str(ex)[:160]}"}
+        return {"chain": chain, "assessed": False, "reason": _why(ex)}
 
 
 def fetch_signal(now=None, discovery=True):

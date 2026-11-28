@@ -88,6 +88,12 @@ def read_vector(v, block):
     return s
 
 
+def _error(method, ex):
+    """a node error as recorded: a revert as the vectors always wrote it, anything else by its type and code (the
+    node's text may repeat the endpoint and its key)"""
+    return "%s: execution reverted" % method if "revert" in str(ex).lower() else core._why(ex)
+
+
 def record(name, v):
     answers, real = {}, core.rpc
 
@@ -97,11 +103,11 @@ def record(name, v):
             out = real(chain, method, params, timeout)
             answers[key] = {"result": out}
         except core.RpcError as ex:
-            answers[key] = {"error": str(ex)}
+            answers[key] = {"error": _error(method, ex)}
             raise
         return out
     out = {"name": name, **{k: v[k] for k in ("incident", "sources", "chain", "mode", "entry", "blocks", "expect")},
-           "nodes": list(ARCHIVE_NODES), "recorded_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+           "nodes": [core.where(n) for n in ARCHIVE_NODES], "recorded_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
            "answers": {}, "reading": {}}
     for side, b in v["blocks"].items():
         answers.clear()
@@ -118,7 +124,7 @@ def record(name, v):
             try:
                 b2 = {"result": core.rpc(v["chain"], method, params)}
             except core.RpcError as ex:
-                b2 = {"error": str(ex)}
+                b2 = {"error": _error(method, ex)}
             same = (b2 == a) or ("error" in a and "error" in b2 and "revert" in a["error"].lower() and "revert" in b2["error"].lower())
             if not same:
                 raise SystemExit(f"{name} {side}: the two archive nodes disagree on {key}: {a} / {b2}")

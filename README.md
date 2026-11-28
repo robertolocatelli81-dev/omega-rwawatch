@@ -246,6 +246,14 @@ mutation must fail the suite), the suite again with the signing path live, and g
 production memory, the latest record, the evidence packs and the signing keys are never committed (gitignored; the
 keys live in `~/.config/omega-rwawatch/`, mode 0600).
 
+Endpoints (unreleased, after 0.3.0). A provider's key travels in the endpoint URL (`https://HOST/v2/KEY`,
+`?apikey=KEY`): what the watcher writes of an endpoint — the `rpc` of each chain, the `nodes` of a recorded vector — is
+`scheme://host[:port]`; a URL with user info, a space, a control character, or that is not `http(s)://host[:port]...`
+is refused before the network; an error is written by its type, errno name, HTTP status or JSON-RPC code, never by
+its text, which a library or a node may fill with the URL. `tests/test_secrets.py` puts a canary key in every endpoint
+and key file, fakes the network, and searches the canary in every output; on 0.3.0 the URL came out in the `rpc` of
+every reading and in the reasons of a chain not assessed.
+
 ## Measured (25/09/2026, cycle 14:42 UTC)
 
 Ten chains assessed, network identities as expected, positive control passed on each; every controlling key that

@@ -1256,7 +1256,7 @@ class TestControlRecord(unittest.TestCase):
         pw["owner"] = core._power("present", "0xS", "owner()")
         hd = core._holders(pw, lambda h: core.evm_holder("ethereum", h, "0x1"))
         self.assertEqual(hd["0xS"]["kind"], "not_evaluated")
-        self.assertIn("header not found", hd["0xS"]["reason"])
+        self.assertEqual(hd["0xS"]["reason"], "RpcError")            # the node's text is not written (it may repeat the URL)
 
     def test_zero_owner_is_absent(self):
         """CR-6"""
