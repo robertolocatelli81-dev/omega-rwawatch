@@ -6,27 +6,33 @@
   every assessed chain was the URL as given, and the `reason` of a chain not assessed was `str()` of the exception or
   the node's error text, both of which can repeat the URL; the cycle wrote both into the memory and the latest record
   (measured with `tests/test_secrets.py` on 0.3.0 = `7a69055`, fake network: the key came out of 5 of 5 readings, of
-  90 of 120 snapshots — 20 URL forms × 6 network behaviours; 7 of the 20 forms with the library's own errors alone —
+  89 of 120 snapshots — 20 URL forms × 6 network behaviours; 7 of the 20 forms with the library's own errors alone —
   and of 6 of 6 cycles; 13 URL forms with user info or out of grammar reached `urlopen` through each of the 3 request
   functions, 39 of 39). Now `rpc` is `where(url)` = `scheme://host[:port]`
   (a host label longer than 32 characters written by its length); a URL with user info, a space, a control or
   non-ASCII character, or not `http(s)://host[:port]`, is refused before the network; every reason written from an
-  exception is `_why(ex)`: its type and the errno name, HTTP status, or JSON-RPC method and code — never its text.
+  exception is `_why(ex)`: its type and the errno name, HTTP status, or JSON-RPC method and code (a code of up to six
+  digits) — never its text.
 - **CR-17**: the reason of a holder not evaluated after a node error is that same form (it carried the node's text).
-- **Evidence pack**: the `why` of a pack not written is the exception's type (it was `str()` of it, cut at 160).
-- `tools/record_vectors.py` records `nodes` as `where(url)` and a node error other than a revert by type and code;
+- **Evidence pack**: the `why` of a pack not written is that same form (it was `str()` of the exception, cut at 160).
+- `tools/record_vectors.py` records `nodes` as `where(url)` and a node error other than a revert by type and code,
+  and ends on an error with that form instead of a traceback (which printed the node's text);
   `tools/reconstruct_squads.py` and `tools/negctl_structure.py` go through the same endpoint check and error form.
 - `tests/test_secrets.py` (in the CI, stdlib and evidence jobs): the census of every place a secret enters, fixed by
   test; positive control of the search.
-- **An HTTP error is closed before it is raised again** (`_urlopen`, the three requests). From Python 3.14 an
-  `HTTPError` left open emits, when it is collected, a `ResourceWarning` that names its URL, key included; it is shown
-  where warnings are on (`-W default`, `-X dev`, a test runner). Found by the CI of this version on 3.14 (7 failures
-  of `tests/test_secrets.py`, every system, run 46100724275); 0.3.0 left the error open in the same way.
+- **An HTTP error is closed before it is raised again** (`_urlopen`: the three requests of the watcher and the one
+  of `tools/reconstruct_squads.py`). From Python 3.14 an `HTTPError` left open emits, when it is collected, a
+  `ResourceWarning` that repeats the status and the server's reason phrase (`<HTTPError 401: 'Unauthorized'>`), not
+  the URL: the key comes out only if the server puts the request path in that phrase (measured on 3.14.8 with a
+  loopback server). It is shown where warnings are on (`-W default`, `-X dev`, a test runner). Found by the CI of this
+  version on 3.14 (7 failures of `tests/test_secrets.py`, every system, run 46100724275), where the test's fake
+  network answers with the URL in the phrase; 0.3.0 left the error open in the same way.
 - **Windows: the key files are owner-only.** The Ed25519 seed and the ML-DSA key are made by `new_key_file`: inside a
   folder that is owner-only from its creation, moved to their name, then given an access list with full control for
-  their owner (OWNER RIGHTS), SYSTEM and Administrators only, without inheritance. On 0.3.0 `os.chmod(path, 0o600)`
-  only set the read-only flag there, so the files kept the access their folder passes on (read from the code of
-  0.3.0, not run on Windows). POSIX unchanged (mode 0600).
+  their owner (OWNER RIGHTS), SYSTEM and Administrators only, without inheritance. On 0.3.0 the mode 0o600 (given to
+  `os.open` for the seed, to `os.chmod` for the ML-DSA key) was the only protection, and on Windows a mode governs
+  the read-only flag alone, so the files kept the access their folder passes on (read from the code of 0.3.0, not
+  run on Windows). POSIX unchanged (mode 0600).
 - Windows: an evidence folder on another drive than the code is written by its full path (`os.path.relpath` raised
   `ValueError` and the pack was reported not written).
 - The CI runs on Linux, macOS and Windows, Python 3.9 to 3.14 (before: Linux).

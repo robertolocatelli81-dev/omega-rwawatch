@@ -35,16 +35,15 @@ VAULT_INDEX = 0
 
 def rpc(method, params):
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+    url = core._endpoint(RPC)                              # refused before the network: not retried
     for k in range(5):
         try:
-            req = urllib.request.Request(core._endpoint(RPC), data=body, headers={"Content-Type": "application/json", "User-Agent": core.USER_AGENT})
-            with urllib.request.urlopen(req, context=core._CTX, timeout=60) as r:
+            req = urllib.request.Request(core._endpoint(url), data=body, headers={"Content-Type": "application/json", "User-Agent": core.USER_AGENT})
+            with core._urlopen(req, 60) as r:              # an HTTP error is closed as in the watcher
                 out = json.loads(r.read())
             if "error" in out:
                 raise core._rpc_error(method, out["error"])      # its text is the node's: written by its code only
             return out["result"]
-        except ValueError:                                 # the endpoint refused before the network: no retry
-            raise
         except Exception as ex:
             if k == 4:
                 raise SystemExit("%s failed: %s" % (method, core._why(ex))) from None

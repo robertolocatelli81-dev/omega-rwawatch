@@ -137,6 +137,13 @@ def record(name, v):
     print(f"{name}: {sum(len(a) for a in out['answers'].values())} answers, identical on {len(ARCHIVE_NODES)} nodes -> {os.path.relpath(path, ROOT)}")
 
 
+def main(names):
+    for n in names:
+        try:
+            record(n, VECTORS[n])
+        except Exception as ex:      # a traceback would print the node's text, which may repeat the endpoint and its key
+            raise SystemExit("%s: not recorded (%s)" % (n, core._why(ex))) from None
+
+
 if __name__ == "__main__":
-    for n in (sys.argv[1:] or VECTORS):
-        record(n, VECTORS[n])
+    main(sys.argv[1:] or VECTORS)

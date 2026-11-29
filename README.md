@@ -252,7 +252,7 @@ Endpoints (since 0.3.1). A provider's key travels in the endpoint URL (`https://
 is refused before the network; an error is written by its type, errno name, HTTP status or JSON-RPC code, never by
 its text, which a library or a node may fill with the URL. `tests/test_secrets.py` puts a canary key in every endpoint
 and key file, fakes the network, and searches the canary in every output; on 0.3.0 the URL came out in the `rpc` of
-every reading and in the reasons of a chain not assessed.
+every reading and, where the error's text repeated it, in the reason of a chain not assessed.
 
 ## Measured (25/09/2026, cycle 14:42 UTC)
 

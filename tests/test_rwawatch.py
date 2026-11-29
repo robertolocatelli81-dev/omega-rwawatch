@@ -1757,6 +1757,15 @@ class TestKeyFileEverySystem(unittest.TestCase):
                 orch.new_key_file(p, self._make)
             self.assertEqual(os.listdir(os.path.dirname(p)), ["seed"])
 
+    def test_a_writer_that_gives_no_mode_still_ends_owner_only(self):
+        def plain(p):
+            with open(p, "x") as f:
+                f.write("00" * 32)
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "seed")
+            orch.new_key_file(p, plain)
+            self.assertEqual(owner_only_problems(p), [])
+
     def test_a_failing_writer_leaves_nothing(self):
         def boom(p):
             self._make(p)

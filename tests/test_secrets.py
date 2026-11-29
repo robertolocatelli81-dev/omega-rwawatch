@@ -19,6 +19,7 @@ import base64
 import contextlib
 import copy
 import errno
+import gc
 import hashlib
 import io
 import json
@@ -87,6 +88,11 @@ def endpoints(url):
         core.SOLANA_RPC, core.APTOS_API, core.STELLAR_HORIZON = saved[1:4]
         core.DISCOVERY.clear()
         core.DISCOVERY.update(saved[4])
+
+
+def closed(ex):
+    ex.close()          # an HTTPError left open would print its message (here the canary) when collected, from 3.14
+    return ex
 
 
 class _Resp:
@@ -207,13 +213,26 @@ class TestWhere(unittest.TestCase):
         for ex, want in ((OSError(errno.ECONNREFUSED, url), "ConnectionRefusedError " + errno.errorcode[errno.ECONNREFUSED]),
                          (urllib.error.URLError(OSError(errno.ETIMEDOUT, url)), "URLError " + errno.errorcode[errno.ETIMEDOUT]),
                          (urllib.error.URLError(url), "URLError"),
-                         (urllib.error.HTTPError(url, 401, url, {}, None), "HTTPError 401"),
+                         (closed(urllib.error.HTTPError(url, 401, url, {}, io.BytesIO())), "HTTPError 401"),
+                         (core._rpc_error("eth_call", {"code": True, "message": url}), "RpcError: eth_call"),
+                         (core._rpc_error("eth_call", {"code": int(KEY, 16), "message": url}), "RpcError: eth_call"),
+                         (core._rpc_error("eth_call", {"code": -10 ** 6, "message": url}), "RpcError: eth_call"),
+                         (core._rpc_error("eth_call", {"code": 999999, "message": url}), "RpcError: eth_call (JSON-RPC error 999999)"),
+                         (type("E", (Exception,), {"code": True})(url), "E"),
                          (core._rpc_error("eth_call", {"code": -32000, "message": url}), "RpcError: eth_call (JSON-RPC error -32000)"),
                          (core._rpc_error("eth_call", {"code": 3, "message": "execution reverted " + url}),
                           "RpcError: eth_call (JSON-RPC error 3) reverted"),
                          (core._rpc_error("getSlot", url), "RpcError: getSlot"),
                          (core.RpcError(url), "RpcError"), (ValueError(url), "ValueError"), (KeyError(url), "KeyError")):
             self.assertEqual(core._why(ex), want)
+
+    def test_a_host_out_of_grammar_is_not_written(self):
+        for host in ("a b", "a\\b", "a;b", "a,b", "a!b", "a$b", "a'b", "a(b", "a*b", "a+b", "a=b", "a&b", "a~b", "a|b", "a<b", "a%41b"):
+            self.assertEqual(core.where("https://%s/" % host), "?", host)
+        self.assertEqual(core.where("https://%s:0/%s" % (HOST, KEY)), "https://%s:0" % HOST)      # the port as given, 0 too
+        for url, want in (("http://[v1.%s]/" % KEY[:20], "?"), ("http://[0:0:0:0:0:0:0:1]:8545/", "http://[::1]:8545"),
+                          (["https://h/"], "?"), (bytearray(b"http://h/"), "?"), ({"a": 1}, "?"), (5, "?")):
+            self.assertEqual(core.where(url), want, url)
 
     def test_the_default_endpoints_are_written_as_they_are(self):
         for url in list(core.RPC.values()) + [core.SOLANA_RPC, core.APTOS_API.rsplit("/", 1)[0], core.STELLAR_HORIZON]:
@@ -236,6 +255,78 @@ class TestEndpoints(Base):
                     self.assertEqual(net.calls, [])
                     self.assertTrue(r[0].startswith("ValueError: "), r[0])
                     self.none(name, *r)
+
+    def test_a_control_or_non_ascii_character_is_refused_before_the_network(self):
+        for ch in ("\x7f", "\t", "\n", "\r", "\x1f", "\x80", "\xe9", "\u2028", "\uff0f"):
+            for url in ("https://%s/%s%s" % (HOST, ch, KEY), "https://%s%s/%s" % (HOST, ch, KEY), "https://%s/?k=%s%s" % (HOST, KEY, ch)):
+                urllib.request.urlopen = net = HostileNetwork("oserror")
+                for name, fn in (("rpc", lambda: core.rpc("ethereum", "eth_chainId", [])),
+                                 ("_post_json", lambda: core._post_json(url, "getSlot", [])),
+                                 ("_http_json", lambda: core._http_json(url))):
+                    with endpoints(url), self.subTest(ch=repr(ch), via=name):
+                        r = self.captured(fn)
+                        self.assertEqual(net.calls, [])
+                        self.assertTrue(r[0].startswith("ValueError: "), r[0])
+                        self.none(name, *r)
+
+    def test_a_refusal_carries_no_other_exception(self):
+        for url in ("https://[%s" % KEY, "https://%s:%s/" % (HOST, KEY), "https://%s@\u2100/" % KEY, None, 5, b"https://h/"):
+            with self.assertRaises(ValueError) as c:
+                core._endpoint(url)
+            self.assertTrue(c.exception.__context__ is None or c.exception.__suppress_context__, url)
+            self.assertEqual(found(KEY.encode(), str(c.exception), repr(c.exception.args)), [])
+
+    def test_a_node_error_on_solana_is_written_by_method_and_code(self):
+        urllib.request.urlopen = HostileNetwork("rpc_error")
+        with endpoints(URLS[0]):
+            r = core.read_solana([x for x in core.NONEVM_REGISTRY if x["chain"] == "solana"], now=1)
+        self.assertEqual((r["assessed"], r["reason"]), (False, "RpcError: getGenesisHash (JSON-RPC error -32000)"))
+
+    def test_the_tools_print_nothing_of_the_key(self):
+        """the recorder and the Squads replay on a hostile network: what they print, raise and leave on disk"""
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        self.addCleanup(sys.path.remove, os.path.join(ROOT, "tools"))
+        import importlib
+        import time
+        import warnings
+        rv, rs = importlib.import_module("record_vectors"), importlib.import_module("reconstruct_squads")
+        saved = (rv.ARCHIVE_NODES, rv.OUT, rs.RPC, dict(core.RPC), time.sleep)
+
+        def restore():
+            rv.ARCHIVE_NODES, rv.OUT, rs.RPC = saved[:3]
+            core.RPC.clear()
+            core.RPC.update(saved[3])
+            time.sleep = saved[4]
+        self.addCleanup(restore)
+        time.sleep = lambda s: None
+        reached = 0
+        for url in URLS[:4]:
+            for mode in HostileNetwork.MODES:
+                urllib.request.urlopen = net = HostileNetwork(mode)
+                rv.ARCHIVE_NODES, rv.OUT, rs.RPC = (url, url), os.path.join(self.d, "vectors"), url
+                for name, fn in (("record_vectors", lambda: rv.main([next(iter(rv.VECTORS))])),
+                                 ("reconstruct_squads", lambda: rs.rpc("getSlot", []))):
+                    with self.subTest(tool=name, url=url[:40], mode=mode), warnings.catch_warnings(record=True) as w:
+                        warnings.simplefilter("always")
+                        r = self.captured(fn)
+                        gc.collect()
+                        self.assertRegex(r[0], "^SystemExit: ", r[0])
+                        if (name, mode) == ("reconstruct_squads", "rpc_error"):
+                            self.assertIn("getSlot failed: RpcError: getSlot (JSON-RPC error -32000)", r[0])
+                        self.none(name, *r, *[str(x.message) for x in w])
+                reached += bool(net.calls)
+        self.assertEqual(reached, 4 * len(HostileNetwork.MODES))
+        url = URLS[0]
+        self.assertEqual(rv._error("eth_call", core._rpc_error("eth_call", {"code": -32000, "message": url})),
+                         "RpcError: eth_call (JSON-RPC error -32000)")
+        self.assertEqual(rv._error("eth_call", core._rpc_error("eth_call", {"code": 3, "message": "execution reverted " + url})),
+                         "eth_call: execution reverted")
+        urllib.request.urlopen = net = HostileNetwork("oserror")       # an endpoint refused: said as it is, not retried
+        rs.RPC = URLS[4]
+        r = self.captured(rs.rpc, "getSlot", [])
+        self.assertTrue(r[0].startswith("ValueError: an endpoint URL with user info is refused"), r[0])
+        self.assertEqual(net.calls, [])
+        self.none("refused", *r)
 
     def test_a_snapshot_on_a_hostile_network_says_nothing_of_the_key(self):
         """fails on 0.3.0: the reasons carried str() of the exception and the node's text, which repeat the URL"""
@@ -344,6 +435,8 @@ class TestCensus(unittest.TestCase):
         for n, t in self.src.items():
             for m in re.finditer(r"urllib\.request\.Request\(([^,)]*)", t):
                 self.assertRegex(m.group(1), r"^core\._endpoint\(|^_endpoint\(", n)
+            self.assertEqual(len(re.findall(r"urlopen\(", t.replace("def _urlopen(", "").replace("core._urlopen(", "").replace("with _urlopen(", ""))),
+                             1 if n == "rwawatch.py" else 0, n)      # one call of the library's urlopen: inside _urlopen
             for h in re.findall(r"headers=(\{[^}]*\})", t):
                 self.assertEqual(set(re.findall(r'"([A-Za-z-]+)":', h)) - {"Content-Type", "User-Agent", "Accept"}, set(), n)
 

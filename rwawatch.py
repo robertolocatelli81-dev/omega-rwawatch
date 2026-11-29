@@ -314,7 +314,7 @@ def _urlopen(req, timeout):
     try:
         return urllib.request.urlopen(req, context=_CTX, timeout=timeout)
     except urllib.error.HTTPError as ex:
-        ex.close()   # an HTTPError left open warns, from Python 3.14, with its URL (the key) when it is collected
+        ex.close()   # from Python 3.14 an HTTPError left open warns, when collected, with the server's reason phrase (it may repeat the URL)
         raise
 
 
@@ -612,12 +612,12 @@ def where(url):
         scheme, host, port = u.scheme.lower(), u.hostname, u.port
         if scheme not in ("http", "https") or not host:
             return "?"
-        if "[" in u.netloc:                               # an IPv6 literal: 3.9 accepts any text between the brackets
+        if "[" in u.netloc:                               # an IPv6 literal: checked here whatever urlsplit does (3.9.25 and 3.14.8 refuse other text)
             host = "[%s]" % ipaddress.IPv6Address(host.split("%")[0])     # a zone id is free text: not written
         elif any(not c.isalnum() and c not in "-._" for c in host):
             return "?"
         host = ".".join(x if len(x) <= 32 else "<%d characters>" % len(x) for x in host.split("."))
-        return "%s://%s%s" % (scheme, host, ":%d" % port if port else "")
+        return "%s://%s%s" % (scheme, host, ":%d" % port if port is not None else "")
     except (ValueError, TypeError, AttributeError):
         return "?"
 
@@ -647,7 +647,7 @@ def _why(ex):
     if isinstance(ex, RpcError):
         if ex.method:
             out += ": " + ex.method
-        if isinstance(ex.code, int) and not isinstance(ex.code, bool):
+        if isinstance(ex.code, int) and not isinstance(ex.code, bool) and abs(ex.code) < 10 ** 6:   # a longer number is the node's text too
             out += " (JSON-RPC error %d)" % ex.code
         return out + (" reverted" if "revert" in str(ex).lower() else "")
     code = getattr(ex, "code", None)
