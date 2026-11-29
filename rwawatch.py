@@ -33,6 +33,7 @@ import ipaddress
 import json
 import ssl
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -309,12 +310,20 @@ SOLANA_CONTROL_EXTENSIONS = ("permanentDelegate", "defaultAccountState", "pausab
                              "confidentialTransferMint")
 
 
+def _urlopen(req, timeout):
+    try:
+        return urllib.request.urlopen(req, context=_CTX, timeout=timeout)
+    except urllib.error.HTTPError as ex:
+        ex.close()   # an HTTPError left open warns, from Python 3.14, with its URL (the key) when it is collected
+        raise
+
+
 def _post_json(url, method, params, timeout=25):
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
     for attempt in range(NETWORK_RETRIES + 1):
         try:
             req = urllib.request.Request(_endpoint(url), data=body, headers={"Content-Type": "application/json", "User-Agent": USER_AGENT})
-            with urllib.request.urlopen(req, context=_CTX, timeout=timeout) as r:
+            with _urlopen(req, timeout) as r:
                 out = json.loads(r.read())
             break
         except (OSError, ssl.SSLError):
@@ -673,7 +682,7 @@ def rpc(chain, method, params, timeout=25):
         req = urllib.request.Request(_endpoint(RPC[chain]), data=body,
                                      headers={"Content-Type": "application/json", "User-Agent": USER_AGENT})
         try:
-            with urllib.request.urlopen(req, context=_CTX, timeout=timeout) as r:
+            with _urlopen(req, timeout) as r:
                 out = json.loads(r.read())
             break
         except (OSError, ssl.SSLError) as ex:          # URLError, timeouts and TLS errors are OSError subclasses
@@ -1111,7 +1120,7 @@ def node_identity(chain, now=None):
 
 def _http_json(url, timeout=25):
     req = urllib.request.Request(_endpoint(url), headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
-    with urllib.request.urlopen(req, context=_CTX, timeout=timeout) as r:
+    with _urlopen(req, timeout) as r:
         return json.loads(r.read())
 
 

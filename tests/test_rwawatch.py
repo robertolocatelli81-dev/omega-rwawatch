@@ -1741,6 +1741,8 @@ class TestKeyFileEverySystem(unittest.TestCase):
                 f.write("x")
             if os.name != "nt":
                 os.chmod(p, 0o644)
+            else:   # the temporary folder may already be owner-only (3.13+ mkdtemp): grant Everyone read explicitly
+                __import__("subprocess").run(["icacls", p, "/grant", "*S-1-1-0:R"], capture_output=True, check=True)
             self.assertNotEqual(owner_only_problems(p), [])
 
     def test_key_file_is_owner_only_and_alone(self):

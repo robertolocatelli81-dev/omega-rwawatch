@@ -264,7 +264,11 @@ def write_evidence(record):
         reg.trust("omega-rwawatch", identity.public_key_b64, pq_pubkey=pq_pub)
     elif pq_pub and reg.pq_pubkey("omega-rwawatch") != pq_pub:
         reg.rotate("omega-rwawatch", identity.public_key_b64, pq_pubkey=pq_pub)   # pin the PQ key, as a recorded event
-    return {"written": True, "pack": os.path.relpath(path, HERE), "public_key_b64": identity.public_key_b64,
+    try:
+        shown = os.path.relpath(path, HERE)
+    except ValueError:   # Windows: the evidence folder on another drive than the code has no relative path
+        shown = path
+    return {"written": True, "pack": shown, "public_key_b64": identity.public_key_b64,
             "pq_public_key_b64": pq_pub, "signatures": pq_note}
 
 
