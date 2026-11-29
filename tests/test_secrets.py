@@ -202,8 +202,10 @@ class TestWhere(unittest.TestCase):
 
     def test_an_error_is_written_by_type_and_code(self):
         url = URLS[0]
-        for ex, want in ((OSError(errno.ECONNREFUSED, url), "ConnectionRefusedError ECONNREFUSED"),
-                         (urllib.error.URLError(OSError(errno.ETIMEDOUT, url)), "URLError ETIMEDOUT"),
+        # the system's own name of the code: ECONNREFUSED on POSIX, WSAECONNREFUSED on Windows (errno.errorcode)
+        self.assertIn(errno.errorcode[errno.ECONNREFUSED], ("ECONNREFUSED", "WSAECONNREFUSED"))
+        for ex, want in ((OSError(errno.ECONNREFUSED, url), "ConnectionRefusedError " + errno.errorcode[errno.ECONNREFUSED]),
+                         (urllib.error.URLError(OSError(errno.ETIMEDOUT, url)), "URLError " + errno.errorcode[errno.ETIMEDOUT]),
                          (urllib.error.URLError(url), "URLError"),
                          (urllib.error.HTTPError(url, 401, url, {}, None), "HTTPError 401"),
                          (core._rpc_error("eth_call", {"code": -32000, "message": url}), "RpcError: eth_call (JSON-RPC error -32000)"),
