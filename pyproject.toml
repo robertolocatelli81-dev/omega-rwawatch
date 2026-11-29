@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omega-rwawatch"
-version = "0.3.0"
+version = "0.3.1"
 description = "Hash-chained record of who controls tokenized fund and ETF tokens (BUIDL, JLTXX, MONY, BENJI, USYC; bCSPX, bIB01, SPYx, IBITon) on ten public chains: owner, upgrade, mint, freeze, seize and pause powers, multisig members and thresholds, timelock delays, read at a recorded block with a node-identity, freshness and positive-control gate per chain; a deterministic council flags every change. Not a NAV/AUM feed."
 readme = "README.md"
 requires-python = ">=3.9"

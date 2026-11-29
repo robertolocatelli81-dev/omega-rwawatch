@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""A secret given to the watcher does not come out of it (unreleased, after 0.3.0; 2026-11-28).
+"""A secret given to the watcher does not come out of it (0.3.1; 2026-11-28).
 
 Census (grep of rwawatch.py, rwawatch_agents.py, rwawatch_orchestrator.py and tools/, 2026-11-28; TestCensus fixes it):
   endpoints  RPC (seven EVM chains), SOLANA_RPC, APTOS_API, STELLAR_HORIZON, DISCOVERY (explorers), the ARCHIVE_NODES of

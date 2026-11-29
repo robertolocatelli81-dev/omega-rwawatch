@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — a secret given to the watcher does not come out of it
+## 0.3.1 — 2026-11-29 — a secret given to the watcher does not come out of it
 
 - **Endpoints.** An endpoint URL carries the provider's key in its path, query or user info. On 0.3.0 the `rpc` of
   every assessed chain was the URL as given, and the `reason` of a chain not assessed was `str()` of the exception or
@@ -18,6 +18,18 @@
   `tools/reconstruct_squads.py` and `tools/negctl_structure.py` go through the same endpoint check and error form.
 - `tests/test_secrets.py` (in the CI, stdlib and evidence jobs): the census of every place a secret enters, fixed by
   test; positive control of the search.
+- **An HTTP error is closed before it is raised again** (`_urlopen`, the three requests). From Python 3.14 an
+  `HTTPError` left open emits, when it is collected, a `ResourceWarning` that names its URL, key included; it is shown
+  where warnings are on (`-W default`, `-X dev`, a test runner). Found by the CI of this version on 3.14 (7 failures
+  of `tests/test_secrets.py`, every system, run 46100724275); 0.3.0 left the error open in the same way.
+- **Windows: the key files are owner-only.** The Ed25519 seed and the ML-DSA key are made by `new_key_file`: inside a
+  folder that is owner-only from its creation, moved to their name, then given an access list with full control for
+  their owner (OWNER RIGHTS), SYSTEM and Administrators only, without inheritance. On 0.3.0 `os.chmod(path, 0o600)`
+  only set the read-only flag there, so the files kept the access their folder passes on (read from the code of
+  0.3.0, not run on Windows). POSIX unchanged (mode 0600).
+- Windows: an evidence folder on another drive than the code is written by its full path (`os.path.relpath` raised
+  `ValueError` and the pack was reported not written).
+- The CI runs on Linux, macOS and Windows, Python 3.9 to 3.14 (before: Linux).
 
 ## 0.3.0 — 2026-11-13 — the control record: who can act on each token, under which guard, and every change of it
 

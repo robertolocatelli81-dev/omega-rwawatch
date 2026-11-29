@@ -246,7 +246,7 @@ mutation must fail the suite), the suite again with the signing path live, and g
 production memory, the latest record, the evidence packs and the signing keys are never committed (gitignored; the
 keys live in `~/.config/omega-rwawatch/`, mode 0600).
 
-Endpoints (unreleased, after 0.3.0). A provider's key travels in the endpoint URL (`https://HOST/v2/KEY`,
+Endpoints (since 0.3.1). A provider's key travels in the endpoint URL (`https://HOST/v2/KEY`,
 `?apikey=KEY`): what the watcher writes of an endpoint — the `rpc` of each chain, the `nodes` of a recorded vector — is
 `scheme://host[:port]`; a URL with user info, a space, a control character, or that is not `http(s)://host[:port]...`
 is refused before the network; an error is written by its type, errno name, HTTP status or JSON-RPC code, never by
